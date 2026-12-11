@@ -1,6 +1,8 @@
 ### Setup
 1. The app should be ready to be served by either hitting f5 or using the debugger window in VSCode.
 
+The tab uses Teams SSO (`authentication.getAuthToken`) for API access. The old popup login and OAuth callback pages are no longer used. When updating an existing deployment, remove the retired popup files from the hosted site and remove their redirect URI entries from the app registration.
+
 ### Using Localization 
 1. Components should use `import { useTranslation } from "../../i18n";` to import the hook.
 1. Every component should have its own json file. It should be placed in src/i18n/locales/en-US folder.

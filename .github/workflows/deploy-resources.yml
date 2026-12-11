@@ -26,7 +26,17 @@ jobs:
 
       - name: Create Resource Group
         run: |
-          az group create --name ${{ vars.RESOURCEGROUPNAME }} --location ${{ vars.LOCATION }}
+          if ($env:RESOURCE_GROUP -notmatch '\A[\p{L}\p{N}_.()-]{1,90}\z' -or
+              $env:RESOURCE_GROUP.StartsWith('-') -or $env:RESOURCE_GROUP.EndsWith('.')) {
+            throw 'Invalid Azure resource group name.'
+          }
+          if ($env:AZURE_LOCATION -notmatch '\A[A-Za-z][A-Za-z0-9 ]{0,63}\z') {
+            throw 'Invalid Azure location.'
+          }
+          az group create --name $env:RESOURCE_GROUP --location $env:AZURE_LOCATION
+        env:
+          RESOURCE_GROUP: ${{ vars.RESOURCEGROUPNAME }}
+          AZURE_LOCATION: ${{ vars.LOCATION }}
             
       - name: Azure Resource Manager Deployment
         id: deployment

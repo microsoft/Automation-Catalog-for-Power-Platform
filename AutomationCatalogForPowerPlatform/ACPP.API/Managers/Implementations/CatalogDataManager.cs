@@ -8,11 +8,14 @@ using ACPP.API.Providers.Interfaces;
 using Microsoft.Extensions.Options;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using System.Text.RegularExpressions;
 
 namespace ACPP.API.Managers.Implementations
 {
     public class CatalogDataManager : ICatalogDataManager
     {
+        internal const string RegionDataverseClient = "Dataverse";
+        private static readonly Regex DataverseHost = new(@"\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:api\.)?crm[0-9]*\.dynamics\.com\z", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
         private readonly ILogger<CatalogDataManager> _logger;
         private readonly DataverseConfiguration _configuration;
         private readonly ITokenProvider _tokenProvider;
@@ -160,13 +163,16 @@ namespace ACPP.API.Managers.Implementations
             }
         }
 
-        public async Task<string> makeHttpCall(string tokenScope, string token, string queryParameters, string catalogEnvUrl, string tableEndpoint, bool deserialized)
+        private async Task<string> MakeHttpCall(string token, string queryParameters, Uri environment, string tableEndpoint, bool deserialized)
         {
-            var listItemsUrl = $"{catalogEnvUrl}{tableEndpoint}{queryParameters}";
-            HttpClient client = _httpClientFactory.CreateClient();
-            HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Get, listItemsUrl);
+            if (string.IsNullOrWhiteSpace(token))
+                throw new InvalidOperationException("No access token was acquired for the Dataverse request.");
+
+            var listItemsUrl = $"{environment.GetLeftPart(UriPartial.Authority)}/{tableEndpoint.TrimStart('/')}{queryParameters}";
+            HttpClient client = _httpClientFactory.CreateClient(RegionDataverseClient);
+            using var request = new HttpRequestMessage(HttpMethod.Get, listItemsUrl);
             request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
-            HttpResponseMessage response = await client.SendAsync(request);
+            using var response = await client.SendAsync(request);
             if (response.IsSuccessStatusCode)
             {
                 string responseBody = await response.Content.ReadAsStringAsync();
@@ -211,10 +217,10 @@ namespace ACPP.API.Managers.Implementations
         {
             try
             {
-                string[] scopes = new[] { $"{_configuration.CatalogEnvUrl}/{_configuration.TokenScope}" };
-                string token = await GetTokenForCatalog(scopes);
+                var catalogEnvironment = new Uri(_configuration.CatalogEnvUrl, UriKind.Absolute);
+                string token = await GetTokenForCatalog(new[] { $"{catalogEnvironment.GetLeftPart(UriPartial.Authority)}/{_configuration.TokenScope}" });
                 string queryParameters = $"/?$select=_mspcat_catalogitem_value,createdon,mspcat_templatesuffixid,mspcat_settings,mspcat_environmenturl&$expand=mspcat_CatalogItem&$filter=statuscode eq 526430003 and _mspcat_publisher_value eq {_configuration.PublisherId} and _owninguser_value eq {systemuserid}";
-                var value = await makeHttpCall(_configuration.TokenScope, token, queryParameters, _configuration.CatalogEnvUrl, _configuration.InstallHistoriesEndPoint, true);
+                var value = await MakeHttpCall(token, queryParameters, catalogEnvironment, _configuration.InstallHistoriesEndPoint, true);
                 if (string.IsNullOrEmpty(value))
                 {
                     return null;
@@ -241,13 +247,25 @@ namespace ACPP.API.Managers.Implementations
         {
             try
             {
-                string[] scopes = new[] { $"{item.mspcat_EnvironmentUrl}{_configuration.TokenScope}" };
-                string token = await GetTokenForCatalog(scopes);
-                var environmentIdTask = FetchEnvironmentId(item.mspcat_EnvironmentUrl, token);
-                var solutionPackageNameTask = Task.FromResult(ExtractSolutionTemplateSuffix(item.solutionPackageName, token));
-                var solutionIdTask = FetchSolutionId(item.mspcat_EnvironmentUrl, await solutionPackageNameTask, item.mspcat_TemplateSuffixId, token);
+                if (!Uri.TryCreate(item.mspcat_EnvironmentUrl, UriKind.Absolute, out var environment) ||
+                    environment.Scheme != Uri.UriSchemeHttps || !environment.IsDefaultPort ||
+                    environment.UserInfo.Length != 0 || environment.PathAndQuery != "/" ||
+                    environment.Fragment.Length != 0 || !DataverseHost.IsMatch(environment.IdnHost))
+                {
+                    _logger.LogWarning("Skipping installed item enrichment: invalid Dataverse environment origin.");
+                    return;
+                }
 
-                if (string.IsNullOrEmpty(await solutionIdTask))
+                string[] scopes = new[] { $"{environment.GetLeftPart(UriPartial.Authority)}/{_configuration.TokenScope}" };
+                string token = await GetTokenForCatalog(scopes);
+                if (string.IsNullOrWhiteSpace(token))
+                    throw new InvalidOperationException("No access token was acquired for the installed item's Dataverse environment.");
+
+                var solutionPackageName = ExtractSolutionTemplateSuffix(item.solutionPackageName);
+                var environmentIdTask = FetchEnvironmentId(environment, token);
+                var solutionId = await FetchSolutionId(environment, solutionPackageName, item.mspcat_TemplateSuffixId, token);
+                var environmentId = await environmentIdTask;
+                if (string.IsNullOrEmpty(solutionId))
                 {
                     item.solutionId = "";
                     item.objectId = "";
@@ -256,14 +274,12 @@ namespace ACPP.API.Managers.Implementations
                     return;
                 }
 
-                var objectIdTask = FetchObjectId(item.mspcat_EnvironmentUrl, await solutionIdTask, token);
+                item.environmentId = environmentId;
+                item.solutionPackageName = solutionPackageName;
+                item.solutionId = solutionId;
+                item.objectId = await FetchObjectId(environment, solutionId, token);
 
-                item.environmentId = await environmentIdTask;
-                item.solutionPackageName = await solutionPackageNameTask;
-                item.solutionId = await solutionIdTask;
-                item.objectId = await objectIdTask;
-
-                await PopulateFlowDetails(item, token);
+                await PopulateFlowDetails(item, environment, token);
             }
             catch (Exception ex)
             {
@@ -271,12 +287,12 @@ namespace ACPP.API.Managers.Implementations
             }
         }
 
-        private async Task<string> FetchEnvironmentId(string environmentUrl, string token)
+        private async Task<string> FetchEnvironmentId(Uri environment, string token)
         {
             try
             {
                 string queryParameters = "(ClientMetadataQuery=@ClientMetadataQuery)?@ClientMetadataQuery={%22DependencyDepth%22:%22UserContext%22}";
-                var value = await makeHttpCall(_configuration.TokenScope, token, queryParameters, environmentUrl, _configuration.GetClientMetadataEndPoint, false);
+                var value = await MakeHttpCall(token, queryParameters, environment, _configuration.GetClientMetadataEndPoint, false);
                 JObject parsedJson = JObject.Parse(value);
                 string metadata = parsedJson["Metadata"]?.ToString();
                 if (metadata != null)
@@ -293,7 +309,7 @@ namespace ACPP.API.Managers.Implementations
             }
         }
 
-        private string ExtractSolutionTemplateSuffix(string input, string token)
+        private string ExtractSolutionTemplateSuffix(string input)
         {
             try
             {
@@ -307,12 +323,16 @@ namespace ACPP.API.Managers.Implementations
             }
         }
 
-        private async Task<string> FetchSolutionId(string environmentUrl, string solutionPackageName, string templateSuffixId, string token)
+        private async Task<string> FetchSolutionId(Uri environment, string solutionPackageName, string templateSuffixId, string token)
         {
             try
             {
-                string queryParameters = $"/?$select=solutionid&$filter=templatesuffix ne null and uniquename eq '{solutionPackageName}_{templateSuffixId.ToLower()}'";
-                var value = await makeHttpCall(_configuration.TokenScope, token, queryParameters, environmentUrl, _configuration.SolutionsEndpoint, true);
+                if (string.IsNullOrWhiteSpace(solutionPackageName) || string.IsNullOrWhiteSpace(templateSuffixId))
+                    throw new InvalidOperationException("Missing the installed solution package name or template suffix.");
+
+                var uniqueName = $"{solutionPackageName}_{templateSuffixId.ToLowerInvariant()}".Replace("'", "''");
+                string queryParameters = $"/?$select=solutionid&$filter={Uri.EscapeDataString($"templatesuffix ne null and uniquename eq '{uniqueName}'")}";
+                var value = await MakeHttpCall(token, queryParameters, environment, _configuration.SolutionsEndpoint, true);
                 JArray solutionIdJson = JArray.Parse(value);
                 return solutionIdJson?[0]?["solutionid"]?.ToString();
             }
@@ -323,12 +343,15 @@ namespace ACPP.API.Managers.Implementations
             }
         }
 
-        private async Task<string> FetchObjectId(string environmentUrl, string solutionId, string token)
+        private async Task<string> FetchObjectId(Uri environment, string solutionId, string token)
         {
             try
             {
-                string queryParameters = $"/?$select=objectid&$filter=componenttype eq 29 and _solutionid_value eq {solutionId}";
-                var value = await makeHttpCall(_configuration.TokenScope, token, queryParameters, environmentUrl, _configuration.SolutionComponentEndPoint, true);
+                if (!Guid.TryParse(solutionId, out var solutionGuid))
+                    throw new InvalidOperationException("Dataverse returned an invalid solution ID.");
+
+                string queryParameters = $"/?$select=objectid&$filter=componenttype eq 29 and _solutionid_value eq {solutionGuid:D}";
+                var value = await MakeHttpCall(token, queryParameters, environment, _configuration.SolutionComponentEndPoint, true);
                 if (!string.IsNullOrEmpty(value))
                 {
                     JArray objectIdJson = JArray.Parse(value);
@@ -343,7 +366,7 @@ namespace ACPP.API.Managers.Implementations
             }
         }
 
-        private async Task PopulateFlowDetails(InstalledSolutionTemplateCardModel item, string token)
+        private async Task PopulateFlowDetails(InstalledSolutionTemplateCardModel item, Uri environment, string token)
         {
             try
             {
@@ -351,8 +374,11 @@ namespace ACPP.API.Managers.Implementations
                 item.flowUrl = "";
                 if (item.objectId != null)
                 {
-                    string queryParameters = $"/?$select=workflowid,flowrunid,status,endtime&$filter=status eq 'Succeeded' and workflowid eq {item.objectId}";
-                    var value = await makeHttpCall(_configuration.TokenScope, token, queryParameters, item.mspcat_EnvironmentUrl, _configuration.FlowRunEndPoint, true);
+                    if (!Guid.TryParse(item.objectId, out var workflowId))
+                        throw new InvalidOperationException("Dataverse returned an invalid workflow ID.");
+
+                    string queryParameters = $"/?$select=workflowid,flowrunid,status,endtime&$filter=status eq 'Succeeded' and workflowid eq {workflowId:D}";
+                    var value = await MakeHttpCall(token, queryParameters, environment, _configuration.FlowRunEndPoint, true);
                     if (!string.IsNullOrEmpty(value) && JArray.Parse(value).Count > 0)
                     {
                         JArray flowrunJson = JArray.Parse(value);
@@ -370,7 +396,7 @@ namespace ACPP.API.Managers.Implementations
                             .Count();
                         item.noOfWeeksWithAtleastOneSuccessfulRun = successfulRuns;
                     }
-                    item.flowUrl = $"https://make.powerautomate.com/environments/{item.environmentId}/flows/{item.objectId}/details";
+                    item.flowUrl = $"https://make.powerautomate.com/environments/{Uri.EscapeDataString(item.environmentId ?? "")}/flows/{workflowId:D}/details";
                 }
             }
             catch (Exception ex)

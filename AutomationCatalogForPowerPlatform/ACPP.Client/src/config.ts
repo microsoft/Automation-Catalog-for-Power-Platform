@@ -26,7 +26,6 @@ const config = {
   feedbackFormUrl: process.env.REACT_APP_FEEDBACK_FORM_URL !== '$(feedBackFormUrl)' ? process.env.REACT_APP_FEEDBACK_FORM_URL : EMPTY_STRING,
   faqUrl: process.env.REACT_APP_FAQ_URL !== '$(faqUrl)' ? process.env.REACT_APP_FAQ_URL : EMPTY_STRING,
   appTitle: 'Automation Catalog for Power Platform',
-  authStartPage: 'auth-start.html',
   apiEndpoint: window.location.origin,
   ...appConfig,
 };
