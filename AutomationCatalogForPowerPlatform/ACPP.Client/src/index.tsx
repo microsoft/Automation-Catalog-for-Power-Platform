@@ -99,6 +99,7 @@ const Main = () => {
     };
     setTabInfo(tabInfo);
     trackEvent("SESSION_START", {
+      ...tabInfo,
       eventName: "UserSessionStart",
       eventType: EventTypes.USER_EVENT,
       eventDetails: {
