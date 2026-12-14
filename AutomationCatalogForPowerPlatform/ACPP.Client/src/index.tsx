@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import AppContainer from './components/appContainer/AppContainer';
 import './index.css';
@@ -33,6 +33,7 @@ const Main = () => {
   });
 
   const [context, setContext] = useState<app.Context>();
+  const initializedSession = useRef<{ context: app.Context; appEnv: string }>();
   const [themeName, setThemeName] = useState('default');
   const theme = themeName === 'dark' ? teamsDarkTheme : themeName === 'contrast' ? teamsHighContrastTheme : teamsLightTheme;
 
@@ -73,6 +74,9 @@ const Main = () => {
 
   useEffect(() => {
     if (!context) return;
+    if (initializedSession.current?.context === context && initializedSession.current.appEnv === appEnv) return;
+    initializedSession.current = { context, appEnv };
+
     if (context.page?.subPageId) {
       try {
         const subPageIdJson = extractsubPageIdJson(context.page.subPageId);
