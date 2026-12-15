@@ -38,6 +38,8 @@ builder.Services.AddSingleton<ITokenProvider,  TokenProvider>();
 builder.Services.AddSingleton<ICatalogDataManager, CatalogDataManager>();
 
 builder.Services.AddHttpClient();
+builder.Services.AddHttpClient(CatalogDataManager.RegionDataverseClient)
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddHttpContextAccessor();
 
 builder.Services.AddControllers();

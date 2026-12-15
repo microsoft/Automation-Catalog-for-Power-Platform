@@ -6,7 +6,6 @@ on:
   workflow_dispatch
 
 permissions:
-  id-token: write
   contents: read
 jobs:    
   build-api:
@@ -30,7 +29,7 @@ jobs:
         run: dotnet build AutomationCatalogForPowerPlatform/ACPP.API/ACPP.API.csproj --configuration Release --no-restore
 
       - name: Publish API
-        run: dotnet publish AutomationCatalogForPowerPlatform/ACPP.API/ACPP.API.csproj --configuration Release --no-restore --output ${{ github.workspace }}/dropAPI/ACPP.API
+        run: dotnet publish AutomationCatalogForPowerPlatform/ACPP.API/ACPP.API.csproj --configuration Release --no-restore --output "$env:GITHUB_WORKSPACE/dropAPI/ACPP.API"
 
       - name: Upload API Artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -51,43 +50,27 @@ jobs:
           registry-url: 'https://registry.npmjs.org'
 
       - name: Install Packages
-        run: npm install
+        run: npm install --ignore-scripts
         working-directory: AutomationCatalogForPowerPlatform/ACPP.Client
 
       - name: Build UI
         run: |
-          set REACT_APP_BUILD_ID=${{ github.run_number }}
-          set REACT_APP_CLIENT_ID=${{ secrets.AZURE_CLIENT_ID }}
-          set REACT_APP_DEFAULT_TOKEN_SCOPE=api://${{ vars.APPSERVICE }}.azurewebsites.net/${{ secrets.AZURE_CLIENT_ID }}
-          set REACT_APP_ADMIN_ENV=${{ vars.ADMINENVIRONMENT }}
-          set REACT_APP_AI_CONNECTION_STRING=${{ vars.APPINSIGHTSCONNECTIONSTRING }}
-          set TEAMSAPPID=${{ vars.TEAMSAPPID }}
-          set FEEDBACKFORMURL=${{ vars.FEEDBACKFORMURL }}
-          set FAQURL=${{ vars.FAQURL }}
-
-          if "%TEAMSAPPID%"=="TEAMSAPPID_PH" (
-            set REACT_APP_TEAMS_APP_ID=
-          ) else (
-            set REACT_APP_TEAMS_APP_ID=%TEAMSAPPID%
-          )
-
-          if "%FEEDBACKFORMURL%"=="FEEDBACKFORMURL_PH" (
-            set REACT_APP_FEEDBACK_FORM_URL=
-          ) else (
-            set REACT_APP_FEEDBACK_FORM_URL=%FEEDBACKFORMURL%
-          )
-
-          if "%FAQURL%"=="FAQURL_PH" (
-            set REACT_APP_FAQ_URL=
-          ) else (
-            set REACT_APP_FAQ_URL=%FAQURL%
-          )
-
+          if ($env:REACT_APP_TEAMS_APP_ID -ceq 'TEAMSAPPID_PH') { Remove-Item Env:REACT_APP_TEAMS_APP_ID }
+          if ($env:REACT_APP_FEEDBACK_FORM_URL -ceq 'FEEDBACKFORMURL_PH') { Remove-Item Env:REACT_APP_FEEDBACK_FORM_URL }
+          if ($env:REACT_APP_FAQ_URL -ceq 'FAQURL_PH') { Remove-Item Env:REACT_APP_FAQ_URL }
           npm run build:prod
         working-directory: AutomationCatalogForPowerPlatform/ACPP.Client
         env:
           CI: ""
-        shell: cmd
+          REACT_APP_BUILD_ID: ${{ github.run_number }}
+          REACT_APP_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          REACT_APP_DEFAULT_TOKEN_SCOPE: api://${{ vars.APPSERVICE }}.azurewebsites.net/${{ secrets.AZURE_CLIENT_ID }}
+          REACT_APP_ADMIN_ENV: ${{ vars.ADMINENVIRONMENT }}
+          REACT_APP_AI_CONNECTION_STRING: ${{ vars.APPINSIGHTSCONNECTIONSTRING }}
+          REACT_APP_TEAMS_APP_ID: ${{ vars.TEAMSAPPID }}
+          REACT_APP_FEEDBACK_FORM_URL: ${{ vars.FEEDBACKFORMURL }}
+          REACT_APP_FAQ_URL: ${{ vars.FAQURL }}
+        shell: pwsh
 
       - name: Copy Locales
         run: xcopy "src\\i18n\\locales" "build\\static\\locales\\" /e /s /y
@@ -116,6 +99,9 @@ jobs:
   deploy-code:
     needs: [build-api, build-ui]
     runs-on: windows-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - name: Download API Artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -131,8 +117,9 @@ jobs:
 
       - name: Merge API and UI
         run: |
-          xcopy "dropAPI\\ACPP.API" "${{ github.workspace }}\\dist" /e /s /i
-          xcopy "dropUI\\ACPP.Client\\ClientApp" "${{ github.workspace }}\\dist\\ClientApp" /e /s /i
+          xcopy "dropAPI\\ACPP.API" "$env:GITHUB_WORKSPACE\\dist" /e /s /i
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          xcopy "dropUI\\ACPP.Client\\ClientApp" "$env:GITHUB_WORKSPACE\\dist\\ClientApp" /e /s /i
 
       - name: Login
         uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2.3.1

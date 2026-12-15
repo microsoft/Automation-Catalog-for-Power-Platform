@@ -16,6 +16,7 @@ import Categories from '../categories/Categories';
 import IdeaSubmission from '../ideaSubmission/IdeaSubmission';
 import { SearchBar } from '../searchBar/SearchBar';
 import { useStyles } from './HomePage.styles';
+import { getAnnouncementLink } from './getAnnouncementLink';
 import { useCommonStyles } from '../../common.styles';
 import { UserContext } from '../../common/contexts/UserContext';
 import { useGetAllCards } from '../../hooks/useGetAllCards';
@@ -69,7 +70,7 @@ export const HomePage = () => {
         if (!isAnnounceDataError && !isAnnounceDataLoading && announceData?.setAnnouncement) {
             setAnnouncementType(announceData.announcementType);
             setAnnouncementMessage(announceData.announcementMessage);
-            setAnnouncementLinkUrl(announceData.announcementLinkUrl);
+            setAnnouncementLinkUrl(getAnnouncementLink(announceData.announcementLinkUrl));
             setAnnouncementLinkText(announceData.announcementLinkText);
         }
     }, [isAnnounceDataError, isAnnounceDataLoading, announceData]);
@@ -128,7 +129,7 @@ export const HomePage = () => {
                 <MessageBar intent={announcementType} className={commonStyles.announcementBanner} id="announcementBanner">
                     <MessageBarBody className={commonStyles.announcementBody}>
                         {announcementMessage}&nbsp;
-                        {announcementLinkUrl && announcementLinkText && <Link href={announcementLinkUrl} target="_blank">{announcementLinkText}</Link>}
+                        {announcementLinkUrl && announcementLinkText && <Link href={announcementLinkUrl} target="_blank" rel="noopener noreferrer">{announcementLinkText}</Link>}
                     </MessageBarBody>
                     <MessageBarActions
                         containerAction={
